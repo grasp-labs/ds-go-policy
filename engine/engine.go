@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/grasp-labs/ds-go-policy/conditionoperator"
 	"github.com/grasp-labs/ds-go-policy/crn"
 	"github.com/grasp-labs/ds-go-policy/policy"
 )
@@ -32,7 +34,27 @@ type Request struct {
 type Decision struct {
 	Allowed bool
 	Reason  string // matched Sid or a fallback reason
+
+	// Cause classifies a denial and is empty for an allow. It adds detail
+	// without changing Reason.
+	Cause Cause
+
+	// PolicyID is the ID of the policy holding the deciding statement: the
+	// matching deny, or the first matching allow. Empty for an implicit deny.
+	PolicyID string
 }
+
+// Cause says why a request was denied.
+type Cause string
+
+const (
+	CauseExplicitDeny       Cause = "explicit_deny"        // a deny statement applies
+	CauseNoActionGrant      Cause = "no_action_grant"      // no allow names the action
+	CauseResourceNotMatched Cause = "resource_not_matched" // allows name the action, none covers the resource
+	CauseConditionFailed    Cause = "condition_failed"     // an allow covers action and resource, its conditions fail
+	CauseInvalidRequest     Cause = "invalid_request"      // the action is malformed or a wildcard
+	CauseInvalidPolicy      Cause = "invalid_policy"       // the policies do not compile
+)
 
 // Compiled contains policies validated by Compile with pre-parsed resource
 // patterns. Action slices are cloned; condition data must not be mutated after
@@ -42,6 +64,7 @@ type Compiled struct {
 }
 
 type compiledStatement struct {
+	policyID   string
 	sid        string
 	effect     policy.Effect
 	actions    []string
@@ -67,6 +90,7 @@ func Compile(policies []policy.Policy) (Compiled, error) {
 			if err != nil {
 				return Compiled{}, err
 			}
+			cs.policyID = p.ID
 			c.statements = append(c.statements, cs)
 		}
 	}
@@ -122,7 +146,7 @@ func compileStatement(s policy.Statement) (compiledStatement, error) {
 func Decide(policies []policy.Policy, r Request) Decision {
 	c, err := Compile(policies)
 	if err != nil {
-		return Decision{Allowed: false, Reason: "invalid policy"}
+		return Decision{Allowed: false, Reason: "invalid policy", Cause: CauseInvalidPolicy}
 	}
 	return c.Decide(r)
 }
@@ -133,7 +157,7 @@ func Decide(policies []policy.Policy, r Request) Decision {
 // malformed or wildcard request action is implicitly denied.
 func (c Compiled) Decide(r Request) Decision {
 	if !isConcreteAction(r.Action) {
-		return Decision{Allowed: false, Reason: "implicit deny"}
+		return Decision{Allowed: false, Reason: "implicit deny", Cause: CauseInvalidRequest}
 	}
 
 	allow := Decision{}
@@ -143,17 +167,35 @@ func (c Compiled) Decide(r Request) Decision {
 		}
 		switch s.effect {
 		case policy.Deny:
-			return Decision{Allowed: false, Reason: reason(s.sid, "explicit deny")}
+			return Decision{Allowed: false, Reason: reason(s.sid, "explicit deny"), Cause: CauseExplicitDeny, PolicyID: s.policyID}
 		case policy.Allow:
 			if !allow.Allowed { // remember first allow; a later deny may still override
-				allow = Decision{Allowed: true, Reason: reason(s.sid, "allow")}
+				allow = Decision{Allowed: true, Reason: reason(s.sid, "allow"), PolicyID: s.policyID}
 			}
 		}
 	}
 	if allow.Allowed {
 		return allow
 	}
-	return Decision{Allowed: false, Reason: "implicit deny"}
+	return Decision{Allowed: false, Reason: "implicit deny", Cause: c.implicitCause(r)}
+}
+
+// implicitCause explains an implicit deny by how far the nearest allow got.
+// An allow covering both action and resource that did not apply must have
+// failed its conditions.
+func (c Compiled) implicitCause(r Request) Cause {
+	cause := CauseNoActionGrant
+	for _, s := range c.statements {
+		if s.effect != policy.Allow || !actionMatches(s.actions, r.Action) {
+			continue
+		}
+		if !r.ResourcePublished && !s.matchesResource(r.Resource, r.Tenant) {
+			cause = CauseResourceNotMatched
+			continue
+		}
+		return CauseConditionFailed
+	}
+	return cause
 }
 
 func (s compiledStatement) applies(r Request) bool {
@@ -245,6 +287,93 @@ func (c Constraints) Filter(keep func(ResourceMatch) bool) Constraints {
 		Allow: filterResourceMatches(c.Allow, keep),
 		Deny:  filterResourceMatches(c.Deny, keep),
 	}
+}
+
+// Intersect returns the constraints reaching only resources both a and b reach:
+// allowed by both and denied by neither. Use it to hold one principal to
+// another's policies, with both sides from Constrain for the same action and
+// tenant. Conditions on paired allows are ANDed. A pair whose conjunction cannot
+// be expressed exactly, or whose paths are too complex to intersect
+// (crn.ErrIntersectionTooComplex), fails with ErrUnsupportedIntersection rather
+// than widening.
+//
+// An adapter widening allows with a publication marker sees only the paired
+// allows, so published rows open only where the two grants overlap.
+func Intersect(a, b Constraints) (Constraints, error) {
+	out := Constraints{Deny: slices.Concat(a.Deny, b.Deny)}
+	for _, x := range a.Allow {
+		for _, y := range b.Allow {
+			conds, ok, err := andConditions(x.Conditions, y.Conditions)
+			if err != nil {
+				return Constraints{}, err
+			}
+			if !ok {
+				continue
+			}
+			patterns, err := x.Pattern.Intersect(y.Pattern)
+			if err != nil {
+				return Constraints{}, fmt.Errorf("%w: %w", ErrUnsupportedIntersection, err)
+			}
+			for _, p := range patterns {
+				out.Allow = append(out.Allow, ResourceMatch{Pattern: p, Conditions: conds})
+			}
+		}
+	}
+	return out, nil
+}
+
+// andConditions merges two condition blocks into one that holds exactly when
+// both do. ok is false when no resource can satisfy both.
+func andConditions(x, y policy.Conditions) (_ policy.Conditions, ok bool, _ error) {
+	if len(x) == 0 {
+		return y, true, nil
+	}
+	if len(y) == 0 {
+		return x, true, nil
+	}
+	out := policy.Conditions{}
+	for _, c := range []policy.Conditions{x, y} {
+		for op, keyVals := range c {
+			if out[op] == nil {
+				out[op] = map[string]policy.Values{}
+			}
+			for key, vals := range keyVals {
+				prev, dup := out[op][key]
+				if !dup {
+					out[op][key] = vals
+					continue
+				}
+				merged, err := andValues(op, key, prev, vals)
+				if err != nil {
+					return nil, false, err
+				}
+				if len(merged) == 0 {
+					return nil, false, nil
+				}
+				out[op][key] = merged
+			}
+		}
+	}
+	return out, true, nil
+}
+
+// andValues conjoins two value sets for one operator and key. Values OR within
+// a set, so only equal sets, or equality operators (whose conjunction is the
+// common values), stay a single set.
+func andValues(op, key string, a, b policy.Values) (policy.Values, error) {
+	if slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b))) {
+		return a, nil
+	}
+	if op != conditionoperator.StringEquals {
+		return nil, fmt.Errorf("%w: operator %q on key %q", ErrUnsupportedIntersection, op, key)
+	}
+	var common policy.Values
+	for _, v := range a {
+		if slices.Contains(b, v) {
+			common = append(common, v)
+		}
+	}
+	return common, nil
 }
 
 func filterResourceMatches(matches []ResourceMatch, keep func(ResourceMatch) bool) []ResourceMatch {

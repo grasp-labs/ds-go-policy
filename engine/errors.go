@@ -10,6 +10,10 @@ var (
 	ErrInvalidPattern    = errors.New("invalid CRN pattern")
 	ErrInvalidConditions = errors.New("invalid conditions")
 	ErrInvalidPolicy     = errors.New("invalid policy")
+
+	// ErrUnsupportedIntersection means two constraint sets carry conditions
+	// whose conjunction cannot be expressed exactly.
+	ErrUnsupportedIntersection = errors.New("engine: constraints cannot be intersected exactly")
 )
 
 // ParseError describes why a policy failed to compile. It wraps a sentinel Kind
