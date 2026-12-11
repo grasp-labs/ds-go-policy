@@ -10,12 +10,15 @@ type Effect string
 const (
 	Allow Effect = "allow"
 	Deny  Effect = "deny"
+	// Ask restricts an allow: the request may run only after a person approves
+	// it. It grants nothing on its own, and a deny still overrides it.
+	Ask Effect = "ask"
 )
 
-// Valid reports whether the effect is one of the two recognized values. An
+// Valid reports whether the effect is one of the recognized values. An
 // unrecognized effect (including the zero value "") must never be treated as
 // allow — that would be fail-open.
-func (e Effect) Valid() bool { return e == Allow || e == Deny }
+func (e Effect) Valid() bool { return e == Allow || e == Deny || e == Ask }
 
 type Statement struct {
 	Sid    string `json:"sid,omitempty"`

@@ -33,14 +33,21 @@ type Request struct {
 
 type Decision struct {
 	Allowed bool
-	Reason  string // matched Sid or a fallback reason
 
-	// Cause classifies a denial and is empty for an allow. It adds detail
-	// without changing Reason.
+	// Ask reports that the request may run only after a person approves it: an
+	// allow and an ask both apply and no deny does. Allowed is then false, so a
+	// caller that does not handle approval refuses the request.
+	Ask bool
+
+	Reason string // matched Sid or a fallback reason
+
+	// Cause classifies a denial and is empty for an allow or an ask. It adds
+	// detail without changing Reason.
 	Cause Cause
 
 	// PolicyID is the ID of the policy holding the deciding statement: the
-	// matching deny, or the first matching allow. Empty for an implicit deny.
+	// matching deny, else the first matching ask, else the first matching
+	// allow. Empty for an implicit deny.
 	PolicyID string
 }
 
@@ -151,16 +158,18 @@ func Decide(policies []policy.Policy, r Request) Decision {
 	return c.Decide(r)
 }
 
-// Decide evaluates a request against the compiled policies. Deny-wins,
-// default-deny: any applicable deny short-circuits to a denial, and a request
-// is allowed only if some statement explicitly allows it and none denies it. A
+// Decide evaluates a request against the compiled policies. Deny beats ask,
+// ask beats allow, default-deny: any applicable deny short-circuits to a
+// denial, and a request is allowed only if some statement explicitly allows it
+// and none denies it. An applicable ask turns that allow into Decision.Ask; it
+// restricts and never grants, so an ask with no allow is an implicit deny. A
 // malformed or wildcard request action is implicitly denied.
 func (c Compiled) Decide(r Request) Decision {
 	if !isConcreteAction(r.Action) {
 		return Decision{Allowed: false, Reason: "implicit deny", Cause: CauseInvalidRequest}
 	}
 
-	allow := Decision{}
+	var allow, ask Decision
 	for _, s := range c.statements {
 		if !s.applies(r) {
 			continue
@@ -168,16 +177,23 @@ func (c Compiled) Decide(r Request) Decision {
 		switch s.effect {
 		case policy.Deny:
 			return Decision{Allowed: false, Reason: reason(s.sid, "explicit deny"), Cause: CauseExplicitDeny, PolicyID: s.policyID}
+		case policy.Ask:
+			if !ask.Ask { // remember first ask; a later deny may still override
+				ask = Decision{Ask: true, Reason: reason(s.sid, "ask"), PolicyID: s.policyID}
+			}
 		case policy.Allow:
-			if !allow.Allowed { // remember first allow; a later deny may still override
+			if !allow.Allowed { // remember first allow; a later deny or ask may still override
 				allow = Decision{Allowed: true, Reason: reason(s.sid, "allow"), PolicyID: s.policyID}
 			}
 		}
 	}
-	if allow.Allowed {
-		return allow
+	if !allow.Allowed {
+		return Decision{Allowed: false, Reason: "implicit deny", Cause: c.implicitCause(r)}
 	}
-	return Decision{Allowed: false, Reason: "implicit deny", Cause: c.implicitCause(r)}
+	if ask.Ask {
+		return ask
+	}
+	return allow
 }
 
 // implicitCause explains an implicit deny by how far the nearest allow got.
@@ -208,8 +224,8 @@ func (s compiledStatement) applies(r Request) bool {
 	// A published resource is readable by every principal holding the action, so an
 	// allow does not have to name it. The action check above still stands, so this
 	// widens a grant and never creates one, and it deliberately does not apply to a
-	// deny — the marker is all-or-nothing, and withholding published rows means
-	// withholding the action.
+	// deny or an ask — the marker is all-or-nothing, and withholding published rows
+	// means withholding the action.
 	if r.ResourcePublished && s.effect == policy.Allow {
 		return true
 	}
@@ -413,6 +429,9 @@ func Constrain(policies []policy.Policy, action, tenant string, context map[stri
 // the statement. Keys absent from context stay attached as residual conditions
 // for the adapter. Reserved resource.path[N] keys always remain residual, even
 // if context contains a value with the same key.
+//
+// Ask statements are ignored: approval belongs to one concrete call, which a
+// list does not have, so a resource that would ask is still listed.
 func (c Compiled) Constrain(action, tenant string, context map[string]string) Constraints {
 	var out Constraints
 	if !isConcreteAction(action) {

@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	ErrInvalidEffect = errors.New("effect must be allow or deny")
+	ErrInvalidEffect = errors.New("effect must be allow, ask or deny")
 	ErrNoActions     = errors.New("statement has no actions")
 	ErrNoResources   = errors.New("statement has no resources")
 	ErrEmptyAction   = errors.New("empty action")

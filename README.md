@@ -23,6 +23,9 @@ caller resolves which policies apply to a principal and passes them in; the
 engine has no storage, HTTP, or transport dependencies.
 - **Deny-wins, default-deny.** Any matching `deny` overrides every `allow`, and
 nothing is permitted unless explicitly allowed.
+- **Ask restricts.** A matching `ask` turns an allow into `Decision.Ask`: the
+request may run only after a person approves it. `Allowed` stays false, an
+`ask` with no `allow` is a deny, and `Constrain` ignores it.
 - **Fail closed.** `Compile` rejects malformed policies, action and resource
   patterns, and conditions rather than silently skipping them.
 - **Familiar semantics** for actions, resource wildcards, and condition
@@ -423,7 +426,7 @@ Matching is whole-segment and linear-time (no backtracking).
 
 ### Policies & statements
 
-A `Policy` carries `Statement`s; each has an `Effect` (`allow`/`deny`), a list of
+A `Policy` carries `Statement`s; each has an `Effect` (`allow`/`ask`/`deny`), a list of
 `Actions`, a list of resource CRN patterns, and optional `Conditions`. Actions
 support `"service:operation"`, `"service:*"`, and `"*"`; `Compile` rejects any
 other action pattern. Request actions must be concrete: `Decide` implicitly
