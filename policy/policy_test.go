@@ -42,6 +42,7 @@ func TestPolicyValidate(t *testing.T) {
 		want error
 	}{
 		{"valid", valid, nil},
+		{"ask", policy.Statement{Effect: policy.Ask, Actions: valid.Actions, Resources: valid.Resources}, nil},
 		{"empty effect", policy.Statement{Actions: valid.Actions, Resources: valid.Resources}, policy.ErrInvalidEffect},
 		{"bad effect", policy.Statement{Effect: "ALLOW", Actions: valid.Actions, Resources: valid.Resources}, policy.ErrInvalidEffect},
 		{"no actions", policy.Statement{Effect: policy.Allow, Resources: valid.Resources}, policy.ErrNoActions},

@@ -38,6 +38,7 @@ type Effect string
 const (
     Allow Effect = "allow"
     Deny  Effect = "deny"
+    Ask   Effect = "ask" // restricts an allow: run only after a person approves
 )
 
 type Statement struct {
@@ -150,11 +151,13 @@ type Request struct {
 
 type Decision struct {
     Allowed bool
+    Ask     bool   // allowed only after a person approves; Allowed is false
     Reason  string // matched Sid or a fallback reason
 }
 
 // --- Mode 1: full evaluation (PEP for request gating) ---
-// Deny-wins, default-deny. A malformed or wildcard action is implicitly denied.
+// Deny beats ask, ask beats allow, default-deny. An ask with no allow is a
+// deny. A malformed or wildcard action is implicitly denied.
 // Used by ds-go-echo-middleware.
 func Decide(policies []policy.Policy, r Request) Decision
 

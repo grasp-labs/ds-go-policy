@@ -30,7 +30,7 @@ A policy is a list of statements. A statement grants (`allow`) or blocks
 
 | Field         | Value                                                                  |
 | ------------- | ---------------------------------------------------------------------- |
-| `effect`      | `allow` or `deny`.                                                     |
+| `effect`      | `allow`, `ask` or `deny`.                                              |
 | `actions`     | `"{service}:{operation}"`, `"{service}:*"`, or `"*"`.                |
 | `resources`   | CRN patterns; `*` matches one segment, `**` a whole path tail.         |
 | `conditions`  | optional `operator → key → values`; omit to match unconditionally.    |
@@ -45,6 +45,8 @@ the resource kind (`plan`, `invoice`, …) as `type` and the id as `resource`.
 
 - **default-deny** — a request is denied unless some `allow` matches it.
 - **deny-wins** — any matching `deny` overrides every `allow`.
+- **ask restricts** — a matching `ask` on an allowed request means it may run
+  only after a person approves it; `ask` alone grants nothing.
 - **a statement matches** when one of its `actions`, one of its `resources`,
   and *all* of its `conditions` match the request.
 - **conditions** — operators AND, keys within an operator AND, a key's values
